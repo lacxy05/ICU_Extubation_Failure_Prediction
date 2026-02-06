@@ -1,0 +1,44 @@
+WITH cohort AS (
+    -- 1. Define the Cohort (Mechanical Ventilation > 24h)
+    SELECT 
+        pe.subject_id,
+        pe.icustay_id,
+        pe.endtime AS extubation_time
+    FROM PROCEDUREEVENTS_MV pe
+    WHERE pe.itemid = 225792
+      AND TIMESTAMPDIFF(MINUTE, pe.starttime, pe.endtime) / 60.0 > 24
+),
+cohort_stats AS (
+    -- Calculate total patients once for the percentage
+    SELECT COUNT(*) as total_count FROM cohort
+),
+lab_counts AS (
+    -- 2. Aggregate Labs First (Performance Optimization)
+    -- We count patients here BEFORE joining the text labels
+    SELECT 
+        le.itemid,
+        COUNT(DISTINCT c.icustay_id) AS patients_with_lab
+    FROM cohort c
+    JOIN LABEVENTS le 
+      ON c.subject_id = le.subject_id
+    WHERE le.charttime >= DATE_SUB(c.extubation_time, INTERVAL 24 HOUR)
+      AND le.charttime <= c.extubation_time
+      AND le.valuenum IS NOT NULL 
+      AND le.valuenum != 0 -- Treat 0 as NaN (ignore)
+    GROUP BY le.itemid
+)
+-- 3. Final Selection: Join Counts with Labels
+SELECT 
+    lc.itemid,
+    dl.label       AS lab_name,
+    dl.fluid       AS lab_fluid,
+    dl.category    AS lab_category,
+    lc.patients_with_lab,
+    ROUND(
+        100.0 * lc.patients_with_lab / (SELECT total_count FROM cohort_stats), 
+        2
+    ) AS pct_cohort
+FROM lab_counts lc
+LEFT JOIN D_LABITEMS dl 
+  ON lc.itemid = dl.itemid
+ORDER BY lc.patients_with_lab DESC

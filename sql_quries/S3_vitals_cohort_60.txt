@@ -1,0 +1,52 @@
+WITH cohort AS (
+    /* --- COHORT DEFINITION (S1) --- */
+    SELECT 
+        v.icustay_id,
+        v.endtime AS extubation_time
+    FROM (
+        SELECT 
+            pe.subject_id, pe.hadm_id, pe.icustay_id, pe.starttime, pe.endtime,
+            TIMESTAMPDIFF(MINUTE, pe.starttime, pe.endtime) / 60.0 AS duration_hours,
+            LEAD(pe.starttime) OVER (PARTITION BY pe.subject_id ORDER BY pe.starttime) AS next_intubation_time
+        FROM PROCEDUREEVENTS_MV pe
+        WHERE pe.itemid = 225792
+    ) v
+    JOIN (
+        SELECT ie.icustay_id, TIMESTAMPDIFF(YEAR, p.dob, a.admittime) AS age
+        FROM ICUSTAYS ie
+        JOIN ADMISSIONS a ON ie.hadm_id = a.hadm_id
+        JOIN PATIENTS p ON ie.subject_id = p.subject_id
+    ) a ON v.icustay_id = a.icustay_id
+    WHERE a.age > 18 AND v.duration_hours > 24
+),
+cohort_stats AS (
+    SELECT COUNT(*) as total_patients FROM cohort
+),
+valid_vitals AS (
+    /* --- IDENTIFY ITEMS WITH > 60% COMPLETENESS --- */
+    SELECT ce.itemid
+    FROM cohort c
+    JOIN CHARTEVENTS ce ON c.icustay_id = ce.icustay_id
+    WHERE ce.charttime >= DATE_SUB(c.extubation_time, INTERVAL 5 HOUR)
+      AND ce.charttime <= DATE_SUB(c.extubation_time, INTERVAL 1 HOUR)
+      AND ce.valuenum IS NOT NULL AND ce.valuenum != 0
+    GROUP BY ce.itemid
+    HAVING COUNT(DISTINCT c.icustay_id) >= (SELECT total_patients FROM cohort_stats) * 0.6
+)
+/* --- FINAL EXTRACTION --- */
+SELECT 
+    c.icustay_id,
+    ce.itemid,
+    MAX(di.label) AS vital_name,
+    MIN(ce.valuenum) AS vital_min,
+    MAX(ce.valuenum) AS vital_max,
+    AVG(ce.valuenum) AS vital_avg,
+    STDDEV(ce.valuenum) AS vital_std
+FROM cohort c
+JOIN CHARTEVENTS ce ON c.icustay_id = ce.icustay_id
+JOIN valid_vitals vv ON ce.itemid = vv.itemid -- Filter for only the valid items
+LEFT JOIN D_ITEMS di ON ce.itemid = di.itemid
+WHERE ce.charttime >= DATE_SUB(c.extubation_time, INTERVAL 5 HOUR)
+  AND ce.charttime <= DATE_SUB(c.extubation_time, INTERVAL 1 HOUR)
+  AND ce.valuenum IS NOT NULL AND ce.valuenum != 0
+GROUP BY c.icustay_id, ce.itemid;

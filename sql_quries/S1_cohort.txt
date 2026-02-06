@@ -1,0 +1,41 @@
+SELECT 
+    v.subject_id,
+    v.hadm_id,
+    v.icustay_id,
+    v.starttime AS vent_start,
+    v.endtime AS extubation_time,
+    v.duration_hours,
+    v.next_intubation_time,
+    -- Label: 1 if re-intubated within 48h, else 0
+    CASE 
+        WHEN v.next_intubation_time IS NOT NULL 
+             AND TIMESTAMPDIFF(HOUR, v.endtime, v.next_intubation_time) <= 48 
+        THEN 1 
+        ELSE 0 
+    END AS extubation_failure
+FROM (
+    SELECT 
+        pe.subject_id,
+        pe.hadm_id,
+        pe.icustay_id,
+        pe.starttime,
+        pe.endtime,
+        TIMESTAMPDIFF(MINUTE, pe.starttime, pe.endtime) / 60.0 AS duration_hours,
+        -- Look ahead for the next start time
+        LEAD(pe.starttime) OVER (
+            PARTITION BY pe.subject_id 
+            ORDER BY pe.starttime
+        ) AS next_intubation_time
+    FROM PROCEDUREEVENTS_MV pe 
+    WHERE pe.itemid = 225792    -- Invasive Ventilation
+) v
+JOIN (
+    SELECT 
+        ie.icustay_id, 
+        TIMESTAMPDIFF(YEAR, p.dob, a.admittime) AS age
+    FROM ICUSTAYS ie            
+    JOIN ADMISSIONS a ON ie.hadm_id = a.hadm_id 
+    JOIN PATIENTS p ON ie.subject_id = p.subject_id
+) a ON v.icustay_id = a.icustay_id
+WHERE a.age > 18
+  AND v.duration_hours > 24;

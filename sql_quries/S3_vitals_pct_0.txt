@@ -1,0 +1,37 @@
+ WITH cohort AS (
+SELECT
+icustay_id,
+endtime AS extubation_time
+FROM PROCEDUREEVENTS_MV pe
+WHERE pe.itemid = 225792
+AND TIMESTAMPDIFF(MINUTE, pe.starttime, pe.endtime) / 60.0 > 24
+)
+
+SELECT
+ce.itemid,
+di.label AS vital_name,
+di.category AS vital_category,
+di.unitname AS unit,
+COUNT(DISTINCT c.icustay_id) AS patients_with_vital,
+ROUND(
+100.0 * COUNT(DISTINCT c.icustay_id)
+/ (SELECT COUNT(*) FROM cohort),
+2
+) AS pct_cohort
+
+FROM cohort c
+JOIN CHARTEVENTS ce
+ON c.icustay_id = ce.icustay_id
+AND ce.charttime <= DATE_SUB(c.extubation_time, INTERVAL 1 HOUR)
+AND ce.charttime >= DATE_SUB(c.extubation_time, INTERVAL 5 HOUR)
+AND ce.valuenum IS NOT NULL
+AND ce.valuenum != 0
+
+LEFT JOIN D_ITEMS di
+ON ce.itemid = di.itemid
+GROUP BY
+ce.itemid,
+di.label,
+di.category,
+di.unitname
+ORDER BY patients_with_vital DESC; 
